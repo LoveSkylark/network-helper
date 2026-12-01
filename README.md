@@ -137,8 +137,6 @@ The LibreChat endpoints use a LiteLLM virtual key, separate from the gateway mas
 
 Ensure TCP port 443 is available and the configured public hostname resolves to this host. For Podman, set `TRAEFIK_DOCKER_SOCKET` to the running Docker-compatible Podman socket.
 
-An existing Open WebUI container is no longer managed by this configuration and may remain running as a Compose orphan. Stop and remove it separately when ready; preserve or back up its data volume if its chat history is needed.
-
 The master [compose.yaml](compose.yaml) includes [compose.mcp.yaml](compose.mcp.yaml), so the MCP services start with the rest of the stack:
 
 ```sh
@@ -155,7 +153,7 @@ podman compose -f compose.yaml -f compose.podman.yaml up -d --build
 
 To add another MCP instance, edit [compose.mcp.yaml](compose.mcp.yaml), configure its credentials and LibreChat entry, and add its context file. See [Compose examples](examples/README.md) for templates and details.
 
-Check `docker compose logs litellm-key-init` if LibreChat cannot authenticate to the model gateway. LibreChat chat history is stored in its own named volumes; Open WebUI history is not migrated.
+Check `docker compose logs litellm-key-init` if LibreChat cannot authenticate to the model gateway. LibreChat chat history is stored in its own named volumes.
 
 ## Validation
 
