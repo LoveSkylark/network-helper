@@ -105,12 +105,15 @@ services:
       - "/input/librechat.yaml"
       - "--context-dir"
       - "/input/network-context"
+      - "--shared-context"
+      - "/input/network-masking.md"
       - "--output"
       - "/output/librechat.yaml"
     volumes:
       - ./scripts/build_mcp_context.py:/input/build_mcp_context.py:ro
       - ./librechat/librechat.yaml:/input/librechat.yaml:ro
       - ./network-context:/input/network-context:ro
+      - ./skills/network-masking/SKILL.md:/input/network-masking.md:ro
       - librechat-config:/output
     depends_on:
       litellm:
@@ -274,6 +277,7 @@ services:
       LOCAL_MODEL_NAME: local-ollama
       ALLOW_COPILOT_MCP: ${ALLOW_COPILOT_MCP:-false}
       STABLEMASK_HMAC_KEY: ${STABLEMASK_HMAC_KEY}
+      MASK_INDICATOR_ENABLED: ${MASK_INDICATOR_ENABLED:-true}
       STABLEMASK_REDIS_URL: "redis://:${STABLEMASK_REDIS_PASSWORD}@redis:6379/0"
       PRESIDIO_ANALYZER_API_BASE: http://presidio-analyzer:3000
       PRESIDIO_ANONYMIZER_API_BASE: http://presidio-anonymizer:3000

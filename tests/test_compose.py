@@ -118,6 +118,22 @@ class ComposeConfigurationTests(unittest.TestCase):
         self.assertEqual(environment["ALLOW_SOCIAL_LOGIN"], "true")
         self.assertEqual(environment["ALLOW_REGISTRATION"], "false")
 
+    def test_mask_indicator_can_be_disabled_without_disabling_masking(self):
+        self.assertEqual(
+            self.base["services"]["litellm"]["environment"]["MASK_INDICATOR_ENABLED"], "true"
+        )
+        config = render_compose(
+            self.runtime,
+            podman_override=False,
+            overrides={"MASK_INDICATOR_ENABLED": "false"},
+        )
+        environment = config["services"]["litellm"]["environment"]
+        self.assertEqual(environment["MASK_INDICATOR_ENABLED"], "false")
+        self.assertEqual(
+            environment["STABLEMASK_HMAC_KEY"],
+            self.base["services"]["litellm"]["environment"]["STABLEMASK_HMAC_KEY"],
+        )
+
     def test_internal_database_identities_are_consistent(self):
         config = render_compose(
             self.runtime,
@@ -333,6 +349,13 @@ class ComposeConfigurationTests(unittest.TestCase):
             initializer = services["librechat-context-init"]
             portal = services["librechat"]
             self.assertEqual(initializer["network_mode"], "none")
+            shared_argument = initializer["command"].index("--shared-context") + 1
+            shared_mount = next(
+                mount for mount in initializer["volumes"]
+                if mount["target"] == initializer["command"][shared_argument]
+            )
+            self.assertEqual(shared_mount["source"], str(ROOT / "skills/network-masking/SKILL.md"))
+            self.assertTrue(shared_mount["read_only"])
             self.assertEqual(portal["environment"]["CONFIG_PATH"], "/app/config-generated/librechat.yaml")
             self.assertEqual(
                 portal["depends_on"]["librechat-context-init"]["condition"],

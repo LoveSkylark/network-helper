@@ -10,20 +10,30 @@ Environment:
   STABLEMASK_HMAC_KEY   required, long random secret (e.g. `openssl rand -hex 32`).
                         Changing it changes every placeholder.
   STABLEMASK_REDIS_URL  default redis://redis:6379/0
+  MASK_INDICATOR_ENABLED  true (default) or false; affects reply markers only.
 """
 import hashlib
 import hmac
 import ipaddress
 import os
 import re
-from typing import Any, AsyncGenerator, Callable, Optional
+from typing import Any, AsyncGenerator, Callable, Literal, Optional
 
 import redis.asyncio as redis
 from litellm.integrations.custom_guardrail import CustomGuardrail
-from litellm.types.utils import ChatCompletionDeltaToolCall, Function
+from litellm.proxy.guardrails.guardrail_hooks.presidio import OPTIONAL_PresidioPIIMasking
+from litellm.types.utils import ChatCompletionDeltaToolCall, Function, ModelResponse
 
 MAP_KEY = "stablemask:map"     # Redis hash: placeholder -> real value
 TOKEN_HEX = (10, 16, 64)       # placeholder length; longer only on a collision
+MASK_INDICATOR = "\u25a7"
+
+
+def _indicator_enabled() -> bool:
+    value = os.environ.get("MASK_INDICATOR_ENABLED", "true").lower()
+    if value not in ("true", "false"):
+        raise ValueError("MASK_INDICATOR_ENABLED must be 'true' or 'false'.")
+    return value == "true"
 
 
 # ---------------------------------------------------------------------------
@@ -56,6 +66,7 @@ PARTIAL_TOKEN_RE = re.compile(r"<[A-Z]*(?:_[0-9a-f]{0,64})?$")   # cut-off token
 
 class StableMask(CustomGuardrail):
     def __init__(self, **kwargs: Any) -> None:
+        self.indicator_enabled = _indicator_enabled()
         self.secret = os.environ["STABLEMASK_HMAC_KEY"].encode()
         self.store = redis.from_url(
             os.environ.get("STABLEMASK_REDIS_URL", "redis://redis:6379/0"),
@@ -94,7 +105,7 @@ class StableMask(CustomGuardrail):
             text = "".join(out)
         return text
 
-    async def restore(self, text: str) -> str:
+    async def restore(self, text: str, *, mark: bool = False) -> str:
         out, last = [], 0
         for m in TOKEN_RE.finditer(text):
             token = m.group(0)
@@ -103,6 +114,10 @@ class StableMask(CustomGuardrail):
                 continue              # not ours: leave it as the model wrote it
             self._cache[token] = value
             out.append(text[last:m.start()])
+            if mark and self.indicator_enabled and (
+                m.start() == 0 or text[m.start() - 1] != MASK_INDICATOR
+            ):
+                out.append(MASK_INDICATOR)
             out.append(value)
             last = m.end()
         out.append(text[last:])
@@ -131,7 +146,7 @@ class StableMask(CustomGuardrail):
             if message is None:
                 continue
             if isinstance(message.content, str):
-                message.content = await self.restore(message.content)
+                message.content = await self.restore(message.content, mark=True)
             for call in getattr(message, "tool_calls", None) or []:
                 if call.function and isinstance(call.function.arguments, str):
                     call.function.arguments = await self.restore(call.function.arguments)
@@ -149,7 +164,7 @@ class StableMask(CustomGuardrail):
                 if m:
                     held[key] = buf[m.start():]
                     buf = buf[:m.start()]
-            return await self.restore(buf)
+            return await self.restore(buf, mark=key[1] == "c")
 
         async for chunk in response:
             for choice in getattr(chunk, "choices", None) or []:
@@ -180,3 +195,45 @@ class StableMask(CustomGuardrail):
                                 )
                             ]
             yield chunk
+
+
+class MarkedPresidio(OPTIONAL_PresidioPIIMasking):
+    # LiteLLM discovers lifecycle overrides in the registered class's own namespace.
+    async_pre_call_hook = OPTIONAL_PresidioPIIMasking.async_pre_call_hook
+    async_post_call_success_hook = OPTIONAL_PresidioPIIMasking.async_post_call_success_hook
+    async_post_call_streaming_iterator_hook = OPTIONAL_PresidioPIIMasking.async_post_call_streaming_iterator_hook
+
+    def __init__(self, **kwargs: Any) -> None:
+        self.indicator_enabled = _indicator_enabled()
+        super().__init__(**kwargs)
+
+    async def _process_response_for_pii(
+        self, response: ModelResponse, request_data: dict, mode: Literal["mask", "unmask"],
+    ) -> ModelResponse:
+        if mode == "unmask" and self.indicator_enabled:
+            tokens = (request_data.get("metadata") or {}).get("pii_tokens") or {}
+            if tokens:
+                token_pattern = re.compile("|".join(re.escape(token) for token in tokens))
+
+                def mark_tokens(text: str) -> str:
+                    return token_pattern.sub(
+                        lambda match: (
+                            "" if match.start() and text[match.start() - 1] == MASK_INDICATOR
+                            else MASK_INDICATOR
+                        ) + match.group(),
+                        text,
+                    )
+
+                # Mark exact mapped tokens only in display text; tool arguments must stay executable.
+                for choice in response.choices:
+                    message = getattr(choice, "message", None)
+                    if message is None:
+                        continue
+                    content = message.content
+                    if isinstance(content, str):
+                        message.content = mark_tokens(content)
+                    elif isinstance(content, list):
+                        for item in content:
+                            if isinstance(item, dict) and isinstance(item.get("text"), str):
+                                item["text"] = mark_tokens(item["text"])
+        return await super()._process_response_for_pii(response, request_data, mode)

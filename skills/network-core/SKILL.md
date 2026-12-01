@@ -38,6 +38,10 @@ Shared rules and environment facts for the network skills. Read-only: describe c
 - Never print credentials, API tokens, passwords, or secrets. Replace them with `[redacted]`.
 - Skill files are tracked in Git and sent to Copilot. Do not add IPs, tokens, or customer-sensitive details to them.
 
+## Masked values
+
+Follow the [network-masking skill](../network-masking/SKILL.md) when working with privacy tokens. An exact gateway-issued IP token is a usable tool-argument reference, not a reason to request the original address. Preserve it unchanged and continue scoped read-only lookups; generic redactions and literal setup placeholders are not guaranteed to be usable references.
+
 ## Output
 
 - Say which MCP server each fact came from.

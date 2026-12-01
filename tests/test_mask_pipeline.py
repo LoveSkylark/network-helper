@@ -1,3 +1,4 @@
+import asyncio
 import json
 import os
 from pathlib import Path
@@ -22,6 +23,8 @@ TEST_PERSON = "Jane Doe"
 TEST_IP_SECOND = "198.51.100.27"
 TEST_EMAIL_SECOND = "john.smith@example.com"
 TEST_PERSON_SECOND = "John Smith"
+MARKER = "\u25a7"
+EXPECTED_MARKER = MARKER if os.environ.get("MASK_INDICATOR_ENABLED", "true").lower() == "true" else ""
 TOKEN = re.compile(r"<(?:IP_[0-9a-f]{10,64}|(?:PERSON|EMAIL_ADDRESS|PHONE_NUMBER)_\d+)>")
 TEST_RESULTS = [
     {"subnet": f"{TEST_IP}/24", "owner": TEST_PERSON, "email": TEST_EMAIL},
@@ -51,7 +54,8 @@ class MaskPipelineConfigurationTests(unittest.TestCase):
         )
         self.assertTrue(all(guardrail["litellm_params"]["default_on"] for guardrail in config["guardrails"]))
         presidio = next(guardrail for guardrail in config["guardrails"] if guardrail["guardrail_name"] == "presidio-mask")
-        self.assertEqual(presidio["litellm_params"]["mode"], "pre_call")
+        self.assertEqual(presidio["litellm_params"]["guardrail"], "stable_mask.MarkedPresidio")
+        self.assertEqual(presidio["litellm_params"]["mode"], ["pre_call", "post_call"])
         self.assertEqual(presidio["litellm_params"]["presidio_filter_scope"], "input")
         self.assertTrue(presidio["litellm_params"]["output_parse_pii"])
 
@@ -68,7 +72,10 @@ class MaskPipelineIntegrationTests(unittest.TestCase):
                 cls.received.append(request)
                 messages = json.dumps(request["messages"], ensure_ascii=False)
                 tool_results = [json.loads(message["content"]) for message in request["messages"] if message.get("role") == "tool"]
-                result = json.dumps({"results": tool_results})
+                result = json.dumps({
+                    "results": tool_results,
+                    "user": next(message["content"] for message in request["messages"] if message["role"] == "user"),
+                })
                 if "change-placeholders" in messages:
                     result = TOKEN.sub(lambda match: "[redacted]" if match.group().startswith("<IP_") else "<PERSON>", result)
                 if request.get("stream"):
@@ -146,12 +153,12 @@ class MaskPipelineIntegrationTests(unittest.TestCase):
     def setUp(self):
         self.received.clear()
 
-    def request(self, *, stream=False, altered=False):
+    def request(self, *, stream=False, altered=False, user_text="Summarize the synthetic tool result."):
         payload = {
             "model": "copilot-auto",
             "stream": stream,
             "messages": [
-                {"role": "user", "content": "Summarize the synthetic tool result." + (" change-placeholders" if altered else "")},
+                {"role": "user", "content": user_text + (" change-placeholders" if altered else "")},
                 {"role": "assistant", "content": None, "tool_calls": [
                     {"id": "call-first", "type": "function", "function": {"name": "read_network", "arguments": "{}"}},
                     {"id": "call-second", "type": "function", "function": {"name": "read_network", "arguments": "{}"}},
@@ -188,13 +195,17 @@ class MaskPipelineIntegrationTests(unittest.TestCase):
     def test_exact_placeholders_restore_nonstreaming(self):
         response = self.request()
         self.assert_masked_upstream()
-        self.assertEqual(json.loads(response)["results"], TEST_RESULTS)
+        self.assertEqual(json.loads(response)["results"], [
+            {key: EXPECTED_MARKER + value for key, value in item.items()} for item in TEST_RESULTS
+        ])
         self.assertNotRegex(response, TOKEN)
 
     def test_exact_placeholders_restore_streaming(self):
         response = self.request(stream=True)
         self.assert_masked_upstream()
-        self.assertEqual(json.loads(response)["results"], TEST_RESULTS)
+        self.assertEqual(json.loads(response)["results"], [
+            {key: EXPECTED_MARKER + value for key, value in item.items()} for item in TEST_RESULTS
+        ])
         self.assertNotRegex(response, TOKEN)
 
     def test_changed_placeholders_are_not_falsely_restored(self):
@@ -203,6 +214,49 @@ class MaskPipelineIntegrationTests(unittest.TestCase):
         results = json.loads(response)["results"]
         self.assertEqual([item["subnet"] for item in results], ["[redacted]/24", "[redacted]/25"])
         self.assertEqual([item["owner"] for item in results], ["<PERSON>", "<PERSON>"])
+        self.assertNotIn(MARKER, response)
+
+    def test_detected_user_name_is_masked_upstream_and_restored_with_selected_indicator(self):
+        for stream in (False, True):
+            with self.subTest(stream=stream):
+                self.received.clear()
+                response = self.request(stream=stream, user_text="Find the account belonging to Jhon.")
+                self.assertNotIn("Jhon", json.dumps(self.received[0]))
+                self.assertEqual(
+                    json.loads(response)["user"],
+                    f"Find the account belonging to {EXPECTED_MARKER}Jhon.",
+                )
+
+    def test_tool_arguments_restore_without_display_indicators(self):
+        from stable_mask import MarkedPresidio, StableMask
+        from litellm.types.utils import ModelResponse
+
+        async def check():
+            stable = StableMask()
+            ip_token = await stable.mask(TEST_IP)
+            presidio = MarkedPresidio(mock_testing=True, output_parse_pii=True)
+            response = ModelResponse(choices=[{
+                "message": {
+                    "role": "assistant",
+                    "content": None,
+                    "tool_calls": [{
+                        "id": "call-synthetic", "type": "function",
+                        "function": {
+                            "name": "read_network",
+                            "arguments": json.dumps({"ip": ip_token, "owner": "<PERSON_1>"}),
+                        },
+                    }],
+                },
+            }])
+            data = {"metadata": {"pii_tokens": {"<PERSON_1>": TEST_PERSON}}}
+            response = await stable.async_post_call_success_hook(data, None, response)
+            response = await presidio.async_post_call_success_hook(data, None, response)
+            arguments = response.choices[0].message.tool_calls[0].function.arguments
+            self.assertEqual(json.loads(arguments), {"ip": TEST_IP, "owner": TEST_PERSON})
+            self.assertNotIn(MARKER, arguments)
+            await stable.store.aclose()
+
+        asyncio.run(check())
 
 
 if __name__ == "__main__":

@@ -72,13 +72,19 @@ By default, LiteLLM and the Copilot adapter reject Copilot requests containing t
 
 Cloud model requests pass through the Presidio and stable-mask guardrails. Names, email addresses, and phone numbers are masked; credit-card detections are blocked. IP addresses use stable HMAC-derived placeholders stored in authenticated Redis, so the same address maps to the same placeholder across requests. The gateway restores recognized placeholders in responses when the model returns them unchanged; generic redactions or altered placeholders cannot be reliably restored. Presidio scans inputs, not newly generated response text. Treat the HMAC and Redis secrets as durable data keys and back up Redis with the databases.
 
+Restored values in assistant reply text receive the monochrome `▧` indicator, for example `▧Jhon`. Copilot receives the placeholder instead of the detected value; the gateway adds the indicator locally on exact mapped-token restoration. Executable tool arguments are restored without the indicator. Name detection is probabilistic: the indicator is not a guarantee that every sensitive value was detected, and unrecognized placeholders are not marked. The Presidio marker integration subclasses the response processor in the pinned LiteLLM version; run the masking integration tests when updating LiteLLM.
+
+Set `MASK_INDICATOR_ENABLED=false` in `.env` to hide the indicator, or `true` (the default) to show it. This controls newly restored reply text only; it does not disable masking or restoration and does not change saved messages. After changing it, apply the setting with `docker compose up -d --no-deps --force-recreate litellm`.
+
 ## Network Context
 
 The Markdown files in [network-context/](network-context/) provide optional device-specific background for each MCP server: its role, relationships, and operational guidance. Edit the matching file to replace the placeholders with accurate information. At startup, Compose generates the LibreChat configuration with each file as instructions for its corresponding MCP server. The instructions are included when that server's tools are available to an agent; they do not enforce permissions or guarantee that an agent follows them.
 
+Every server also receives the shared [network-masking skill](skills/network-masking/SKILL.md). It tells agents to use exact gateway-issued IP tokens in tool arguments instead of requesting unmasked addresses. The gateway restores recognized IP tokens before tool execution. Generic redactions and literal setup placeholders are not guaranteed to be usable lookup keys; the skill covers scoped discovery and reporting failures without bypassing masking.
+
 These files are tracked in Git and their contents can be sent to the selected model, including GitHub Copilot. Do not include passwords, tokens, private keys, or network details that should not be committed or shared with that model. Keep instructions concise and review changes as carefully as code.
 
-After changing a context file or [librechat.yaml](librechat/librechat.yaml), regenerate the configuration and recreate LibreChat:
+After changing a context file, the [network-masking skill](skills/network-masking/SKILL.md), or [librechat.yaml](librechat/librechat.yaml), regenerate the configuration and recreate LibreChat:
 
 ```sh
 docker compose run --rm --no-deps librechat-context-init
