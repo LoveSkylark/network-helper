@@ -26,10 +26,10 @@ Run these commands from the project root.
 
 ## Updating the upstream version
 
-The pinned commit is the `UPSTREAM_REF` build argument in [Dockerfile](./Dockerfile). To move to a newer commit, change that value and rebuild.
+The pinned commit is the `UPSTREAM_REF` build argument in [Dockerfile](./Dockerfile). To move to a newer commit, review the upstream tools and update the write blocklist and direct-tool selection in [http_entrypoint.py](./http_entrypoint.py), then rebuild and run the catalog tests.
 
 ## Notes
 
-- The FortiOS tools can create, update, and delete firewall objects and policies. Restrict who can use the connection.
+- Known write tools are blocked, but the blocklist is tied to the pinned upstream version. Use a read-only API profile and restrict who can use the connection. The direct `monitor_network_ping` tool sends a network probe.
 - The root `.env` holds the API token and is excluded by the root `.gitignore`.
 - LibreChat connects to this server using [librechat.yaml](../../librechat/librechat.yaml).

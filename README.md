@@ -62,9 +62,9 @@ flowchart LR
 
 ## Network and tool policy
 
-Each MCP service remains on its own network. LibreChat joins those networks and a client network shared with LiteLLM. The Copilot adapter, Redis, and Presidio are on a separate upstream network that LibreChat cannot reach; only LiteLLM joins both. LiteLLM's PostgreSQL database is on a separate internal network shared only with LiteLLM, independent of the LibreChat RAG database. MCP servers are hidden from ordinary chat and are available through Agents. Across all agents, LibreChat automatically approves FortiOS, Cisco ACI, and LibreNMS catalog searches and the four direct FortiOS retrieval tools. Other calls require approval, including `call_tool`, which can invoke writes.
+Each MCP service remains on its own network. LibreChat joins those networks and a client network shared with LiteLLM. The Copilot adapter, Redis, and Presidio are on a separate upstream network that LibreChat cannot reach; only LiteLLM joins both. LiteLLM's PostgreSQL database is on a separate internal network shared only with LiteLLM, independent of the LibreChat RAG database. MCP servers are hidden from ordinary chat and are available through Agents. Across all agents, LibreChat automatically approves FortiOS, Cisco ACI, and LibreNMS catalog searches and the four generic FortiOS retrieval tools. Other calls require approval, including `call_tool`; ACI's `call_tool` can invoke writes.
 
-The MCP catalog is compact for LibreChat. FortiOS exposes generic CMDB, monitor, and log retrieval tools, plus `search_tools` and `call_tool` for its full catalog. Cisco ACI and LibreNMS also use `search_tools` and `call_tool`: search for an operation, then invoke it with the returned name and arguments. LibreNMS remains in read-only mode; FortiOS and ACI search can find write operations. OpenSearch and NetBox retain their existing tools. This reduces tool definitions sent to the model, but requires a model that can search and call tools in multiple steps.
+FortiOS exposes 70 direct tools plus `search_tools` and `call_tool` for other read operations. Its known write tools are blocked from both search and invocation; `monitor_network_ping` remains available for diagnostics. Cisco ACI and LibreNMS also use `search_tools` and `call_tool`: search for an operation, then invoke it with the returned name and arguments. LibreNMS remains in read-only mode; ACI search can find write operations. OpenSearch and NetBox retain their existing tools. Search reduces tool definitions sent to the model but requires multiple steps.
 
 For examples of additional named MCP instances, see [Compose examples](examples/README.md).
 
@@ -190,7 +190,7 @@ docker compose -p network-helper-mask-test -f tests/compose.mask-test.yaml down
 
 The test checks MCP tool results and exact placeholder restoration in streamed and non-streamed responses. It cannot guarantee that a real model will return every placeholder unchanged.
 
-The existing MCP health checks verify only that each server responds to an MCP initialize request; they do not verify upstream credentials or device access. Tool search is not a security boundary: FortiOS, ACI, and OpenSearch can expose write operations. Use appropriately scoped upstream credentials, including a read-only FortiGate account when only retrieval is intended, and review each tool call before approving it, including the operation and arguments inside `call_tool`.
+The existing MCP health checks verify only that each server responds to an MCP initialize request; they do not verify upstream credentials or device access. Tool search is not a security boundary: ACI and OpenSearch can expose write operations. The FortiOS blocklist must be reviewed when updating upstream; use a read-only FortiGate account as a separate safeguard. Review each tool call before approving it, including the operation and arguments inside `call_tool`.
 
 ## Project layout
 
